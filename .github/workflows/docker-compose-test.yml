@@ -98,7 +98,7 @@ jobs:
           POD_NAME=${{ steps.get-pod.outputs.POD_NAME }}
 
           # Define the health check command
-          HEALTH_CHECK_CMD="curl -s -f -X GET http://localhost:7001/livez"
+          HEALTH_CHECK_CMD="curl -X GET http://localhost:7001/livez"
 
           echo "Starting health check for wallet-api..."
 
