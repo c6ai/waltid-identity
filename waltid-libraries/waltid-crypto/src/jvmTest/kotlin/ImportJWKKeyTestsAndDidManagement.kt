@@ -131,12 +131,11 @@ class ImportJWKKeyTestsAndDidManagement {
 
                 arguments(loadResourceBase64("public-bytes/ed25519-vault.base64"), KeyType.Ed25519, false),
 
-                // secp256r1 (throwing Invalid point encoding 0x30)
-//                arguments(loadResourceBytes("public-bytes/secp256k1.bin"), KeyType.secp256k1, false),
-                // secp256r1 (throwing Invalid point encoding 0x30)
-//                arguments(loadResourceBytes("public-bytes/secp256r1.bin"), KeyType.secp256r1, false),
-                // rsa (not implemented)
-//                arguments(loadResourceBytes("public-bytes/rsa.bin"), KeyType.RSA, false),
+                // secp256k1
+                arguments(loadResourceBytes("public-bytes/secp256k1.bin"), KeyType.secp256k1, false),
+                // secp256r1
+                arguments(loadResourceBytes("public-bytes/secp256r1.bin"), KeyType.secp256r1, false),
+                arguments(loadResourceBytes("public-bytes/rsa.bin"), KeyType.RSA, false),
             )
 
     }
