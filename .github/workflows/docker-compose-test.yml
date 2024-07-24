@@ -84,6 +84,8 @@ jobs:
 #          done
 #          echo "Error: Docker Compose containers not up within 5 minutes"
 #          exit 1
+      - name: Check OS release
+        run: kubectl -n compose exec ${{ steps.get-pod.outputs.POD_NAME }} -- cat /etc/os-release
 
       - name: Install curl in the container
         run: kubectl -n compose exec ${{ steps.get-pod.outputs.POD_NAME }} -- dnf install -y curl
