@@ -94,17 +94,37 @@ jobs:
       - name: Health check for wallet-api
         run: |
           TIMEOUT=180  # 3 minute timeout for the health check
-          INTERVAL=5  # Check every 5 seconds
-          ELAPSED=0
-          until kubectl -n compose exec -it ${{ steps.get-pod.outputs.POD_NAME }} -- sh -c "curl -s -f -X GET http://localhost:7001/livez 2>&1" || [ $ELAPSED -ge $TIMEOUT ]; do
-            echo "Waiting for wallet-api to be healthy... ($ELAPSED/$TIMEOUT seconds)"
+          INTERVAL=5   # Check every 5 seconds
+          POD_NAME=${{ steps.get-pod.outputs.POD_NAME }}
+
+          # Define the health check command
+          HEALTH_CHECK_CMD="curl -s -f -X GET http://localhost:7001/livez"
+
+          echo "Starting health check for wallet-api..."
+
+          # Perform the health check
+          start_time=$(date +%s)
+          while true; do
+            # Check if the health check command succeeds
+            if kubectl -n compose exec $POD_NAME -- sh -c "$HEALTH_CHECK_CMD"; then
+              echo "wallet-api is healthy."
+              exit 0
+            fi
+
+            # Calculate elapsed time
+            current_time=$(date +%s)
+            elapsed=$((current_time - start_time))
+
+            # Check if timeout has been reached
+            if [ $elapsed -ge $TIMEOUT ]; then
+              echo "Error: wallet-api is not healthy within $TIMEOUT seconds"
+              exit 1
+            fi
+
+            # Wait before next check
+            echo "Waiting for wallet-api to be healthy... ($elapsed/$TIMEOUT seconds)"
             sleep $INTERVAL
-            ELAPSED=$((ELAPSED + INTERVAL))
           done
-          if [ $ELAPSED -ge $TIMEOUT ]; then
-             echo "Error: wallet-api is not healthy within 1 minute"
-             exit 1
-           fi
-           echo "wallet-api is healthy."
+
       - name: Run Tests
         run: kubectl -n compose exec --stdin ${{ steps.get-pod.outputs.POD_NAME }}  -- sh -c "cd waltid-identity/docker-compose && pip3 install requests && python3 api-test.py"
