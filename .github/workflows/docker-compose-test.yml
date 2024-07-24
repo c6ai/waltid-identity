@@ -88,7 +88,8 @@ jobs:
         run: kubectl -n compose exec ${{ steps.get-pod.outputs.POD_NAME }} -- cat /etc/os-release
 
       - name: Install curl in the container
-        run: kubectl -n compose exec ${{ steps.get-pod.outputs.POD_NAME }} -- dnf install -y curl
+        run: kubectl -n compose exec ${{ steps.get-pod.outputs.POD_NAME }} -- apk add --no-cache curl
+
 
       - name: Health check for wallet-api
         run: |
