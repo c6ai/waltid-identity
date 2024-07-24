@@ -85,6 +85,9 @@ jobs:
 #          echo "Error: Docker Compose containers not up within 5 minutes"
 #          exit 1
 
+      - name: Install curl in the container
+        run: kubectl -n compose exec "$POD_NAME" -- dnf install -y curl
+
       - name: Health check for wallet-api
         run: |
           TIMEOUT=180  # 3 minute timeout for the health check
