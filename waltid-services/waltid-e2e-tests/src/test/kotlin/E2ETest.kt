@@ -1,291 +1,288 @@
+import E2EResources.defaultEmailAccount
+import E2EResources.defaultTestTimeout
+import E2EResources.jwtCredential
+import E2EResources.nameFieldSchemaPresentationRequestPayload
+import E2EResources.sdjwtCredential
+import E2EResources.simplePresentationRequestPayload
+import E2ETestWebService.inlineTest
+import E2ETestWebService.inlineTestWithResult
 import E2ETestWebService.loadResource
+import E2ETestWebService.test
 import E2ETestWebService.testBlock
-import id.walt.commons.config.ConfigManager
-import id.walt.commons.web.plugins.httpJson
+import E2ETestWebService.testGroup
 import id.walt.crypto.keys.KeyGenerationRequest
 import id.walt.crypto.keys.KeyType
 import id.walt.issuer.issuance.IssuanceRequest
 import id.walt.oid4vc.data.dif.PresentationDefinition
-import id.walt.webwallet.config.RegistrationDefaultsConfig
+import id.walt.webwallet.db.models.WalletCredential
 import id.walt.webwallet.web.controllers.UsePresentationRequest
-import id.walt.webwallet.web.model.EmailAccountRequest
-import io.ktor.client.*
-import io.ktor.client.engine.cio.*
-import io.ktor.client.plugins.*
-import io.ktor.client.plugins.contentnegotiation.*
-import io.ktor.client.plugins.logging.*
-import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
-import io.ktor.serialization.kotlinx.json.*
 import io.ktor.server.util.*
-import kotlinx.serialization.json.*
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.uuid.UUID
 import kotlin.test.Test
 import kotlin.test.assertNotNull
-import kotlin.time.Duration.Companion.minutes
 
 class E2ETest {
-
-    companion object {
-        val defaultTestTimeout = 5.minutes
-        val defaultEmailAccount = EmailAccountRequest(
-            email = "user@email.com",
-            password = "password"
-        )
-        val issuerKey = loadResource("issuance/key.json")
-        val issuerDid = loadResource("issuance/did.txt")
-        val openBadgeCredentialData = loadResource("issuance/openbadgecredential.json")
-        val credentialMapping = loadResource("issuance/mapping.json")
-        val credentialDisclosure = loadResource("issuance/disclosure.json")
-        val sdjwtCredential = buildJsonObject {
-            put("issuerKey", Json.decodeFromString<JsonElement>(issuerKey))
-            put("issuerDid", issuerDid)
-            put("credentialConfigurationId", "OpenBadgeCredential_jwt_vc_json")
-            put("credentialData", Json.decodeFromString<JsonElement>(openBadgeCredentialData))
-            put("mapping", Json.decodeFromString<JsonElement>(credentialMapping))
-            put("selectiveDisclosure", Json.decodeFromString<JsonElement>(credentialDisclosure))
-        }
-        val jwtCredential = JsonObject(sdjwtCredential.minus("selectiveDisclosure"))
-        val simplePresentationRequestPayload =
-            loadResource("presentation/openbadgecredential-presentation-request.json")
-        val nameFieldSchemaPresentationRequestPayload =
-            loadResource("presentation/openbadgecredential-name-field-presentation-request.json")
-    }
-
 
     @Test
     fun e2e() = testBlock(defaultTestTimeout) {
         var client = testHttpClient()
-        lateinit var accountId: UUID
         lateinit var wallet: UUID
-        var authApi = AuthApi(client)
 
-        // the e2e http request tests here
+        // E2E tests here:
 
-        //region -Auth-
-        authApi.userInfo(HttpStatusCode.Unauthorized)
-        authApi.login(defaultEmailAccount) {
-            client = testHttpClient(token = it["token"]!!.jsonPrimitive.content)
-            authApi = AuthApi(client)
+        testGroup("Authentication") {
+            var authApi = AuthApi(client)
+            with(authApi) {
+                test("Should be unauthorized when not logged in") {
+                    userInfo(HttpStatusCode.Unauthorized) ?: "Unauthorized -> no account"
+                }
+                test("Login") {
+                    val token = login(defaultEmailAccount)
+                    client = testHttpClient(token)
+                    authApi = AuthApi(client)
+                    token
+                }
+            }
+            with(authApi) {
+                test("Endpoints should be usable when logged in") {
+                    val account = userInfo(HttpStatusCode.OK)!!
+                    userSession()
+                    val wallets = userWallets(account.id)
+                    wallet = wallets.first().id
+                    println("Selected wallet: $wallet")
+                }
+            }
         }
-        authApi.userInfo(HttpStatusCode.OK) {
-            accountId = it.id
-        }
-        authApi.userSession()
-        authApi.userWallets(accountId) {
-            wallet = it.wallets.first().id
-            println("Selected wallet: $wallet")
-        }
-        //endregion -Auth-
 
-        //region -Keys-
-        val keysApi = KeysApi(client)
-        val defaultKeyConfig = ConfigManager.getConfig<RegistrationDefaultsConfig>().defaultKeyConfig
-        val keyGenRequest = KeyGenerationRequest("jwk", KeyType.Ed25519)
-        lateinit var generatedKeyId: String
-        val rsaJwkImport = loadResource("keys/rsa.json")
-        keysApi.list(wallet, defaultKeyConfig)
-        keysApi.generate(wallet, keyGenRequest) { generatedKeyId = it }
-        keysApi.load(wallet, generatedKeyId, keyGenRequest)
-        keysApi.meta(wallet, generatedKeyId, keyGenRequest)
-        keysApi.export(wallet, generatedKeyId, "JWK", true, keyGenRequest)
-        keysApi.delete(wallet, generatedKeyId)
-        keysApi.import(wallet, rsaJwkImport)
-        //endregion -Keys-
+        testGroup("Keys") {
+            val keysApi = KeysApi(client, wallet)
+            with(keysApi) {
+                "Test key listing" inlineTest { keysApi.list() }
+                val keyGenRequest = KeyGenerationRequest("jwk", KeyType.Ed25519)
+                val generatedKeyId = "Test key generation" inlineTestWithResult { keysApi.generate(keyGenRequest) }
+                "Test key loading" inlineTest { keysApi.load(generatedKeyId, keyGenRequest) }
+                "Test key metadata" inlineTest { keysApi.meta(generatedKeyId, keyGenRequest) }
+                "Test key exporting" inlineTest { keysApi.export(generatedKeyId, "JWK", true, keyGenRequest) }
+                "Test key deletion" inlineTest { keysApi.delete(generatedKeyId) }
+                val rsaJwkImport = loadResource("keys/rsa.json")
+                "Test key import (RSA)" inlineTest { keysApi.import(rsaJwkImport) }
+            }
+        }
 
-        //region -Dids-
-        val didsApi = DidsApi(client)
         lateinit var did: String
-        val createdDids = mutableListOf<String>()
-        didsApi.list(wallet, DidsApi.DefaultDidOption.Any, 1) {
-            assert(it.first().default)
-            did = it.first().did
-        }
-        didsApi.create(wallet, DidsApi.DidCreateRequest(method = "key", options = mapOf("useJwkJcsPub" to false))) {
-            createdDids.add(it)
-        }
-        didsApi.create(wallet, DidsApi.DidCreateRequest(method = "jwk")) {
-            createdDids.add(it)
-        }
-        didsApi.create(
-            wallet,
-            DidsApi.DidCreateRequest(method = "web", options = mapOf("domain" to "domain", "path" to "path"))
-        ) {
-            createdDids.add(it)
-        }
-        /* Flaky test - sometimes works fine, sometimes responds with 400:
-        didsApi.create(
-            wallet, DidsApi.DidCreateRequest(method = "cheqd", options = mapOf("network" to "testnet"))
-        ) {
-            createdDids.add(it)
-        }*/
+        testGroup("DIDs") {
+            val didsApi = DidsApi(client, wallet)
 
-        //TODO: error(400) DID method not supported for auto-configuration: ebsi
-//            didsApi.create(wallet, DidsApi.DidCreateRequest(method = "ebsi", options = mapOf("version" to 2, "bearerToken" to "token"))){
-//                createdDids.add(it)
-//            }
+            with(didsApi) {
+                list(DidsApi.DefaultDidOption.Any, 1) {
+                    assert(it.first().default)
+                    did = it.first().did
+                }
+                val createdDids = listOf(
+                    create(DidsApi.DidCreateRequest(method = "key", options = mapOf("useJwkJcsPub" to false))),
+                    create(DidsApi.DidCreateRequest(method = "jwk")),
+                    create(DidsApi.DidCreateRequest(method = "web", options = mapOf("domain" to "domain", "path" to "path")))
+                )
 
-        //TODO: didsApi.create(wallet, DidsApi.DidCreateRequest(method = "iota")){ createdDids.add(it) }
-        didsApi.default(wallet, createdDids[0])
-        didsApi.list(wallet, DidsApi.DefaultDidOption.Some(createdDids[0]), createdDids.size + 1)
-        for (d in createdDids) {
-            didsApi.delete(wallet, d)
+                setDefault(createdDids[0])
+                list(DidsApi.DefaultDidOption.Some(createdDids[0]), createdDids.size + 1)
+                createdDids.forEach { did ->
+                    delete(did)
+                }
+                list(DidsApi.DefaultDidOption.None, 1)
+                get(did)
+                setDefault(did)
+                list(DidsApi.DefaultDidOption.Some(did), 1)
+            }
         }
-        didsApi.list(wallet, DidsApi.DefaultDidOption.None, 1)
-        didsApi.get(wallet, did)
-        didsApi.default(wallet, did)
-        didsApi.list(wallet, DidsApi.DefaultDidOption.Some(did), 1)
-        //endregion -Dids-
 
-        //region -Categories-
-        val categoryApi = CategoryApi(client)
-        val categoryName = "name#1"
-        val categoryNewName = "name#2"
-        categoryApi.list(wallet, 0)
-        categoryApi.add(wallet, categoryName)
-        categoryApi.list(wallet, 1) {
-            assertNotNull(it.single { it["name"]?.jsonPrimitive?.content == categoryName })
-        }
-        categoryApi.rename(wallet, categoryName, categoryNewName)
-        categoryApi.list(wallet, 1) {
-            assertNotNull(it.single { it["name"]?.jsonPrimitive?.content == categoryNewName })
-        }
-        categoryApi.delete(wallet, categoryNewName)
-        //endregion -Categories
 
-        //region -Issuer / offer url-
         lateinit var offerUrl: String
-        val issuerApi = IssuerApi(client)
-        val issuanceRequest = Json.decodeFromJsonElement<IssuanceRequest>(jwtCredential)
-        println("issuance-request:")
-        println(issuanceRequest)
-        issuerApi.jwt(issuanceRequest) {
-            offerUrl = it
-            println("offer: $offerUrl")
+        testGroup("Issuer / offer URL") {
+            val issuerApi = IssuerApi(client)
+            val issuanceRequest = Json.decodeFromJsonElement<IssuanceRequest>(jwtCredential)
+            println("issuance-request: $issuanceRequest")
+            issuerApi.jwt(issuanceRequest) {
+                offerUrl = it
+                println("offer: $offerUrl")
+            }
         }
-        //endregion -Issuer / offer url-
 
-        //region -Exchange / claim-
-        val exchangeApi = ExchangeApi(client)
+        val exchangeApi = ExchangeApi(client, wallet)
         lateinit var newCredentialId: String
-        exchangeApi.resolveCredentialOffer(wallet, offerUrl)
-        exchangeApi.useOfferRequest(wallet, offerUrl, 1) {
-            val cred = it.first()
-            newCredentialId = cred.id
+        testGroup("Claim credential") {
+            exchangeApi.resolveCredentialOffer(offerUrl)
+            exchangeApi.useOfferRequest(offerUrl, 1) {
+                val cred = it.first()
+                newCredentialId = cred.id
+            }
         }
-        //endregion -Exchange / claim-
 
-        //region -Credentials-
-        val credentialsApi = CredentialsApi(client)
-        credentialsApi.list(wallet, expectedSize = 1, expectedCredential = arrayOf(newCredentialId))
-        credentialsApi.get(wallet, newCredentialId)
-        credentialsApi.accept(wallet, newCredentialId)
-        credentialsApi.delete(wallet, newCredentialId)
-        credentialsApi.restore(wallet, newCredentialId)
-        credentialsApi.status(wallet, newCredentialId)
-        categoryApi.add(wallet, categoryName)
-        categoryApi.add(wallet, categoryNewName)
-        credentialsApi.attachCategory(wallet, newCredentialId, categoryName, categoryNewName)
-        credentialsApi.detachCategory(wallet, newCredentialId, categoryName, categoryNewName)
-//            credentialsApi.reject(wallet, newCredentialId)
-//            credentialsApi.delete(wallet, newCredentialId, true)
-        //endregion -Credentials-
+        val credentialsApi = CredentialsApi(client, wallet)
+        testGroup("Credentials") {
+            with(credentialsApi) {
+                list(expectedSize = 1, expectedCredential = arrayOf(newCredentialId))
+                get(newCredentialId)
+                accept(newCredentialId)
+                delete(newCredentialId)
+                restore(newCredentialId)
+                status(newCredentialId)
+                // reject(newCredentialId)
+                // delete(newCredentialId, true)
+            }
+        }
 
-        //region -Verifier / request url-
         lateinit var verificationUrl: String
         lateinit var verificationId: String
         val sessionApi = Verifier.SessionApi(client)
         val verificationApi = Verifier.VerificationApi(client)
-        verificationApi.verify(simplePresentationRequestPayload) {
-            verificationUrl = it
-            verificationId = Url(verificationUrl).parameters.getOrFail("state")
-        }
-        //endregion -Verifier / request url-
-
-        //region -Exchange / presentation-
-        lateinit var resolvedPresentationOfferString: String
-        lateinit var presentationDefinition: String
-        exchangeApi.resolvePresentationRequest(wallet, verificationUrl) {
-            resolvedPresentationOfferString = it
-            presentationDefinition = Url(it).parameters.getOrFail("presentation_definition")
-        }
-
-        sessionApi.get(verificationId) {
-            assert(it.presentationDefinition == PresentationDefinition.fromJSONString(presentationDefinition))
-        }
-
-        exchangeApi.matchCredentialsForPresentationDefinition(
-            wallet, presentationDefinition, listOf(newCredentialId)
-        )
-        exchangeApi.unmatchedCredentialsForPresentationDefinition(wallet, presentationDefinition)
-        exchangeApi.usePresentationRequest(
-            wallet, UsePresentationRequest(did, resolvedPresentationOfferString, listOf(newCredentialId))
-        )
-
-        sessionApi.get(verificationId) {
-            assert(it.tokenResponse?.vpToken?.jsonPrimitive?.contentOrNull?.expectLooksLikeJwt() != null) { "Received no valid token response!" }
-            assert(it.tokenResponse?.presentationSubmission != null) { "should have a presentation submission after submission" }
-
-            assert(it.verificationResult == true) { "overall verification should be valid" }
-            it.policyResults.let {
-                require(it != null) { "policyResults should be available after running policies" }
-                assert(it.size > 1) { "no policies have run" }
+        testGroup("Verifier / request url") {
+            verificationApi.verify(simplePresentationRequestPayload) {
+                verificationUrl = it
+                verificationId = Url(verificationUrl).parameters.getOrFail("state")
             }
         }
-        //endregion -Exchange / presentation-
 
-        //region -History-
-        val historyApi = HistoryApi(client)
-        historyApi.list(wallet) {
-            assert(it.size >= 2) { "missing history items" }
-            assert(it.any { it.operation == "useOfferRequest" } && it.any { it.operation == "usePresentationRequest" }) { "incorrect history items" }
+        testGroup("Exchange / presentation") {
+            lateinit var resolvedPresentationOfferString: String
+            lateinit var presentationDefinition: String
+            with(exchangeApi) {
+                resolvePresentationRequest(verificationUrl) {
+                    resolvedPresentationOfferString = it
+                    presentationDefinition = Url(it).parameters.getOrFail("presentation_definition")
+                }
+
+                sessionApi.get(verificationId) {
+                    assert(it.presentationDefinition == PresentationDefinition.fromJSONString(presentationDefinition))
+                }
+
+                matchCredentialsForPresentationDefinition(presentationDefinition, listOf(newCredentialId))
+                unmatchedCredentialsForPresentationDefinition(presentationDefinition)
+                usePresentationRequest(UsePresentationRequest(did, resolvedPresentationOfferString, listOf(newCredentialId)))
+
+                sessionApi.get(verificationId) {
+                    assert(it.tokenResponse?.vpToken?.jsonPrimitive?.contentOrNull?.expectLooksLikeJwt() != null) { "Received no valid token response!" }
+                    assert(it.tokenResponse?.presentationSubmission != null) { "should have a presentation submission after submission" }
+
+                    assert(it.verificationResult == true) { "overall verification should be valid" }
+                    it.policyResults.let {
+                        require(it != null) { "policyResults should be available after running policies" }
+                        assert(it.size > 1) { "no policies have run" }
+                    }
+                }
+            }
         }
-        //endregion -History-
-    }
 
-    private fun testHttpClient(token: String? = null) = HttpClient(CIO) {
-        install(ContentNegotiation) {
-            json(httpJson)
-        }
-        install(DefaultRequest) {
-            contentType(ContentType.Application.Json)
-            host = "127.0.0.1"
-            port = 22222
+        val categoryApi = CategoryApi(client, wallet)
+        testGroup("Categories") {
+            val categoryName = "name#1"
+            val categoryNewName = "name#2"
+            with(categoryApi) {
+                list(0)
+                add(categoryName)
+                assertNotNull(list(1).single { it["name"].asString() == categoryName })
+                rename(categoryName, categoryNewName)
+                assertNotNull(list(1).single { it["name"].asString() == categoryNewName })
+                delete(categoryNewName)
 
-            if (token != null) bearerAuth(token)
-        }
-        install(Logging) {
-            level = LogLevel.ALL
-        }
-    }
-}
-
-fun String.expectLooksLikeJwt(): String =
-    also { assert(startsWith("ey") && count { it == '.' } == 2) { "Does not look like JWT" } }
-
-fun HttpResponse.expectSuccess(): HttpResponse = also {
-    assert(status.isSuccess()) { "HTTP status is non-successful" }
-}
-
-//todo: temporary
-fun HttpResponse.expectFailure(): HttpResponse = also {
-    assert(!status.isSuccess()) { "HTTP status is successful" }
-}
-
-fun JsonElement.tryGetData(key: String): JsonElement? = key.split('.').let {
-    var element: JsonElement? = this
-    for (i in it) {
-        element = when (element) {
-            is JsonObject -> element[i]
-            is JsonArray -> element.firstOrNull {
-                it.jsonObject.containsKey(i)
-            }?.let {
-                it.jsonObject[i]
+                add(categoryName)
+                add(categoryNewName)
             }
 
-            else -> element?.jsonPrimitive
+            with(credentialsApi) {
+                attachCategory(newCredentialId, categoryName, categoryNewName)
+                detachCategory(newCredentialId, categoryName, categoryNewName)
+            }
+        }
+
+        testGroup("History") {
+            val historyApi = HistoryApi(client)
+            historyApi.list(wallet) {
+                assert(it.size >= 2) { "missing history items" }
+                assert(it.any { it.operation == "useOfferRequest" } && it.any { it.operation == "usePresentationRequest" }) { "incorrect history items" }
+            }
+        }
+
+        test("Clear up credential") {
+            credentialsApi.delete(newCredentialId, true)
+        }
+
+        testGroup("SD-JWT") {
+            // todo: make this cleaner:
+
+            //region -Issuer / offer url-
+            lateinit var offerUrl: String
+            val issuerApi = IssuerApi(client)
+            val issuanceRequest = Json.decodeFromJsonElement<IssuanceRequest>(sdjwtCredential)
+            println("issuance-request:")
+            println(issuanceRequest)
+            issuerApi.sdjwt(issuanceRequest) {
+                offerUrl = it
+                println("offer: $offerUrl")
+            }
+            //endregion -Issuer / offer url-
+
+            //region -Exchange / claim-
+            val exchangeApi = ExchangeApi(client, wallet)
+            lateinit var newCredential: WalletCredential
+            exchangeApi.resolveCredentialOffer(offerUrl)
+            exchangeApi.useOfferRequest(offerUrl, 1) {
+                newCredential = it.first()
+            }
+            //endregion -Exchange / claim-
+
+            //region -Verifier / request url-
+            lateinit var verificationUrl: String
+            lateinit var verificationId: String
+            val sessionApi = Verifier.SessionApi(client)
+            val verificationApi = Verifier.VerificationApi(client)
+            verificationApi.verify(nameFieldSchemaPresentationRequestPayload) {
+                verificationUrl = it
+                verificationId = Url(verificationUrl).parameters.getOrFail("state")
+            }
+            //endregion -Verifier / request url-
+
+            //region -Exchange / presentation-
+            lateinit var resolvedPresentationOfferString: String
+            lateinit var presentationDefinition: String
+            exchangeApi.resolvePresentationRequest(verificationUrl) {
+                resolvedPresentationOfferString = it
+                presentationDefinition = Url(it).parameters.getOrFail("presentation_definition")
+            }
+
+            sessionApi.get(verificationId) {
+                assert(it.presentationDefinition == PresentationDefinition.fromJSONString(presentationDefinition))
+            }
+
+            exchangeApi.matchCredentialsForPresentationDefinition(presentationDefinition, listOf(newCredential.id))
+            exchangeApi.unmatchedCredentialsForPresentationDefinition(presentationDefinition)
+            exchangeApi.usePresentationRequest(
+                request = UsePresentationRequest(
+                    did = did,
+                    presentationRequest = resolvedPresentationOfferString,
+                    selectedCredentials = listOf(newCredential.id),
+                    disclosures = newCredential.disclosures?.let { mapOf(newCredential.id to listOf(it)) },
+                ),
+                expectStatus = HttpResponse::expectFailure,
+            )
+
+            sessionApi.get(verificationId) {
+                assert(it.tokenResponse?.vpToken?.jsonPrimitive?.contentOrNull?.expectLooksLikeJwt() != null) { "Received no valid token response!" }
+                assert(it.tokenResponse?.presentationSubmission != null) { "should have a presentation submission after submission" }
+
+                assert(it.verificationResult == false) { "overall verification should be valid" }
+                it.policyResults.let {
+                    require(it != null) { "policyResults should be available after running policies" }
+                    assert(it.size > 1) { "no policies have run" }
+                }
+            }
+            //endregion -Exchange / presentation-
         }
     }
-    element
 }
